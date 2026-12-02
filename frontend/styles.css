@@ -87,9 +87,11 @@ body{
 .user-chip .email{display:block;font-size:13px}
 .user-chip .sub{display:block;font-size:11px;color:var(--muted);margin-top:2px}
 .sidebar-expand{
-  position:fixed;left:10px;top:18px;z-index:40;width:34px;height:34px;border-radius:var(--r-md);border:1px solid var(--line);background:#fff;cursor:pointer;box-shadow:var(--shadow);
-  grid-column:1;grid-row:1
+  position:fixed;left:10px;top:18px;z-index:70;width:36px;height:36px;border-radius:var(--r-md);border:1px solid var(--line);background:#fff;cursor:pointer;box-shadow:var(--shadow);
+  grid-column:1;grid-row:1;color:var(--brand-2)
 }
+.sidebar-expand:hover{background:#fff7f2;border-color:rgba(229,111,61,.35)}
+.sidebar-expand:focus-visible{outline:2px solid rgba(229,111,61,.5);outline-offset:2px}
 .main{grid-column:2;grid-row:1;display:grid;grid-template-rows:auto 1fr auto;min-width:0;overflow:hidden;background:var(--bg)}
 .header{display:flex;justify-content:space-between;align-items:center;padding:calc(16px + env(safe-area-inset-top,0px)) 24px 8px;gap:12px}
 .app.collapsed .header{padding-left:56px}
@@ -291,25 +293,25 @@ button.cite{appearance:none;-webkit-appearance:none}
 .figure-card .fig-head{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid rgba(0,0,0,.05);font-size:13px;color:var(--muted)}
 .figure-card img{display:block;width:100%;max-height:320px;object-fit:contain;background:#f8f5f2;cursor:zoom-in}
 .figure-card .fig-cap{padding:8px 12px;font-size:12px;color:var(--muted)}
-/* Molecular evidence card (from the molecular sub-agent, [Mn] citations) */
-.mol-card{margin:16px 0 8px;border:1px solid rgba(0,0,0,.08);border-radius:var(--r-md);background:#fff;padding:14px 16px}
-.mol-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap}
-.mol-title{font-size:13px;font-weight:600;color:var(--text);letter-spacing:.01em}
-.mol-badge{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid rgba(0,0,0,.1);color:var(--muted)}
+/* Molecular evidence card follows the chat answer's citation and typography scale. */
+.mol-card{margin:18px 0 8px;border:1px solid var(--line);border-radius:var(--r-md);background:#fff;padding:18px 20px;font-size:15px;line-height:1.75}
+.mol-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.mol-title{font-size:15px;font-weight:700;color:var(--text);letter-spacing:.01em}
+.mol-badge{font-size:12px;padding:3px 9px;border-radius:999px;border:1px solid rgba(0,0,0,.1);color:var(--muted)}
 .mol-badge.mock{background:rgba(186,117,23,.1);color:#854f0b;border-color:rgba(186,117,23,.25)}
 .mol-badge.live{background:rgba(29,158,117,.1);color:#0f6e56;border-color:rgba(29,158,117,.25)}
-.mol-variants{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:10px}
-.mol-variants th{text-align:left;font-weight:500;color:var(--muted);font-size:12px;padding:4px 8px 6px;border-bottom:1px solid rgba(0,0,0,.08)}
-.mol-variants td{padding:6px 8px;border-bottom:1px solid rgba(0,0,0,.05);color:var(--text)}
-.mol-variants .mol-gene{font-weight:600}
-.mol-variants .mol-mapping{color:var(--muted);font-size:12px}
-.mol-evidence{list-style:none;margin:0 0 10px;padding:0;display:flex;flex-direction:column;gap:8px}
-.mol-evidence-item{display:flex;gap:10px;align-items:flex-start}
-.mol-cite{flex:none;display:inline-block;min-width:26px;text-align:center;font-size:11px;color:var(--muted);border:1px solid rgba(0,0,0,.1);border-radius:var(--r-sm);padding:1px 4px;line-height:1.5}
-.mol-evidence-title{font-size:13px;font-weight:500;color:var(--text)}
-.mol-evidence-meta{font-size:11px;color:var(--muted);margin-top:2px}
-.mol-evidence-claim{font-size:12px;color:var(--muted);margin-top:4px;line-height:1.6}
-.mol-warn{font-size:12px;line-height:1.6;color:#854f0b;background:rgba(250,238,218,.7);border-radius:var(--r-sm);padding:8px 10px;margin-bottom:10px}
+.mol-variants{width:100%;border-collapse:collapse;font-size:14px;margin-bottom:12px}
+.mol-variants th{text-align:left;font-weight:600;color:var(--muted);font-size:13px;padding:7px 9px;border-bottom:1px solid var(--line)}
+.mol-variants td{padding:9px;border-bottom:1px solid rgba(98,76,60,.08);color:var(--text)}
+.mol-variants .mol-gene{font-weight:700}
+.mol-variants .mol-mapping{color:var(--muted);font-size:13px}
+.mol-evidence{list-style:none;margin:0 0 12px;padding:0;display:flex;flex-direction:column;gap:0}
+.mol-evidence-item{display:flex;gap:10px;align-items:flex-start;padding:10px 4px;border-bottom:1px solid rgba(98,76,60,.08)}
+.mol-cite{flex:none;display:inline-block;min-width:30px;text-align:center;font-size:12px;color:var(--brand-2);border:1px solid rgba(98,76,60,.16);border-radius:var(--r-full);padding:1px 6px;line-height:1.5}
+.mol-evidence-title{font-size:14px;font-weight:600;color:var(--text);line-height:1.6}
+.mol-evidence-meta{font-size:13px;color:var(--muted);margin-top:3px}
+.mol-evidence-claim{font-size:14px;color:var(--text);margin-top:5px;line-height:1.7}
+.mol-warn{font-size:13px;line-height:1.7;color:#854f0b;background:rgba(250,238,218,.7);border-radius:var(--r-sm);padding:10px 12px;margin-bottom:12px}
 .mol-hint{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between;
   margin:10px 0 8px;padding:9px 12px;font-size:12px;line-height:1.6;color:#854f0b;
   background:rgba(250,238,218,.6);border:1px dashed rgba(186,117,23,.35);border-radius:var(--r-md)}

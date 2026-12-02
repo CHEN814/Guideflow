@@ -1636,7 +1636,7 @@ class MyVariantProvider:
             "provider_record_id": record_id,
             "source_title": f"MyVariant.info annotation: {label}",
             "source_title_zh": f"MyVariant 变异注释：{label}",
-            "source_url": "https://myvariant.info/",
+            "source_url": f"https://myvariant.info/v1/variant/{urllib.parse.quote(record_id, safe='')}",
             "source_version": "MyVariant.info API live",
             "publication_or_release_date": None,
             "access_status": "metadata_only",
@@ -3358,13 +3358,20 @@ class AnswerComposer:
             decision_bucket = "downgrade"
         lines = ["## 直接回答", ""]
         if decision_bucket == "confirm":
-            lines.append("当前至少存在一项需要医生确认或阻断的安全门控结果，建议先复核原始报告与样本信息，再给出患者级结论。")
+            lines.append("当前至少存在一项需要医生确认或阻断的安全门控结果；在不确定项未核对前，先给出保守的阶段性结论，不把不确定信息升级为确定诊断或用药依据。")
         elif decision_bucket == "downgrade":
-            lines.append("当前证据可用于线索性解释，但证据强度有限，建议结合病理和临床背景再判断。")
+            lines.append("当前证据强度有限，但仍可基于现有信息给出线索性结论；补充信息用于提高结论强度，不影响先完成本次判断。")
         else:
-            lines.append("当前证据可用于分子层面的临床解释，但仍需结合病理、免疫表型和治疗背景综合判断。")
+            lines.append("当前证据可用于分子层面的临床解释；以下结论基于现有输入生成，缺失信息作为结论边界和后续优化项展示。")
+        conclusion = self._question_conclusion(
+            question=question, variants=variants, cards=cards, gates=gates,
+            decision_bucket=decision_bucket,
+        )
+        if question:
+            lines.extend(["", "## 本次临床问题", question])
+        lines.extend(["", "## 当前可得结论", conclusion])
         if not cards:
-            lines.append(no_card_note)
+            lines.append(f"- {no_card_note} 这表示当前不能形成位点级证据结论，不表示该变异无临床意义；本次仍保留可执行的判断边界和下一步动作。")
         intents = self._question_intents(question)
         if intents and intents != ["综合临床意义"]:
             lines.extend(["", f"本次重点：{'、'.join(intents)}。"])
@@ -3407,6 +3414,7 @@ class AnswerComposer:
             gates=gates,
             missing_information=missing_information,
             decision_bucket=decision_bucket,
+            question=question,
         )
         doctor_summary["report_template"] = self._build_report_template(
             variants=variants,
@@ -3415,6 +3423,91 @@ class AnswerComposer:
         )
         doctor_summary["pathway_notes"] = self._build_pathway_notes(variants=variants)
         return "\n".join(lines), doctor_summary
+
+    def _provisional_conclusion(
+        self,
+        *,
+        variants: list[NormalizedVariant],
+        cards: list[EvidenceCard],
+        gates: list[SafetyGateResult],
+        decision_bucket: str,
+    ) -> str:
+        """Always close the loop with a bounded conclusion, even when input is incomplete."""
+        if not variants:
+            return "当前输入未识别出可解释的标准变异，因此本次不能判断分子改变的致癌性、预后或靶向价值；建议将其作为未完成的分子解读，而不是判定为阴性。"
+        labels = "、".join(dict.fromkeys(variant.gene or "未命名基因" for variant in variants))
+        direct_count = sum(card.disease_match == "DLBCL直接证据" for card in cards)
+        if direct_count:
+            return f"已识别 {labels} 相关变异，并检索到 {direct_count} 条当前疾病直接证据；现阶段可将其作为临床讨论线索，但不能单凭该结果替代病理诊断或直接决定用药。"
+        if cards:
+            return f"已识别 {labels} 相关变异，但当前证据主要为近似疾病、功能注释或外推信息；现阶段可作辅助参考，尚不足以支持患者级确定性治疗结论。"
+        if decision_bucket == "confirm" or any(g.decision in {"ask_for_confirmation", "refuse"} for g in gates):
+            return f"已识别 {labels} 的部分分子线索，但位点或样本信息尚未完成唯一确认；现阶段结论为‘可疑/待核对’，不支持据此进行患者级用药决策。"
+        return f"已识别 {labels} 相关分子线索，但当前没有可展示的匹配证据；现阶段不能确认其临床意义，也不能将其解释为无意义或阴性。"
+
+    def _question_conclusion(
+        self,
+        *,
+        question: Optional[str],
+        variants: list[NormalizedVariant],
+        cards: list[EvidenceCard],
+        gates: list[SafetyGateResult],
+        decision_bucket: str,
+    ) -> str:
+        base = self._provisional_conclusion(
+            variants=variants, cards=cards, gates=gates, decision_bucket=decision_bucket,
+        )
+        intents = self._question_intents(question)
+        if not question or intents == ["综合临床意义"]:
+            return base
+        disease_context = next(
+            (name for pattern, name in [
+                (r"浆细胞白血病|PCL", "浆细胞白血病"),
+                (r"多发性骨髓瘤|骨髓瘤|myeloma", "多发性骨髓瘤/浆细胞白血病"),
+                (r"DLBCL|弥漫大 B 细胞淋巴瘤", "DLBCL"),
+                (r"LBCL|大 B 细胞淋巴瘤", "LBCL"),
+            ] if re.search(pattern, question or "", re.IGNORECASE)),
+            variants[0].disease if variants else "当前疾病",
+        )
+        labels = "、".join(
+            " ".join(x for x in [v.gene, v.protein_hgvs or v.cdna_hgvs or v.genomic_hgvs] if x)
+            for v in variants
+        ) or "当前变异"
+        same_disease = [
+            c for c in cards
+            if disease_context == "DLBCL" and c.disease_match == "DLBCL直接证据"
+            or disease_context == "LBCL" and c.disease_match in {"DLBCL直接证据", "LBCL近似证据"}
+            or disease_context not in {"DLBCL", "LBCL"}
+            and disease_context.lower() in str(c.disease or "").lower()
+        ]
+        if "治疗与可操作性" in intents:
+            drug_match = re.search(r"BRAF\s*(?:抑制剂|靶向药|靶向治疗)|(?:靶向|抑制剂)", question or "", re.IGNORECASE)
+            drug = "BRAF 靶向治疗" if drug_match and any(v.gene.upper() == "BRAF" for v in variants if v.gene) else "针对该变异的靶向治疗"
+            evidence = (
+                f"本次检索到 {len(same_disease)} 条与{disease_context}匹配的疾病证据"
+                if same_disease else f"本次未检索到可支持{disease_context}治疗决策的疾病特异性临床证据"
+            )
+            return (
+                f"针对‘{question}’：结论是，现有结果不足以支持将{drug}作为常规治疗或据此替换当前治疗。"
+                f"{evidence}；数据库中的变异注释、通路机制或其他癌种的用药经验，不能证明该患者会获益。"
+                "因此目前应依据疾病类型、既往用药与进展情况选择标准治疗；只有确认该变异在该疾病中的临床疗效证据、"
+                "指南/适应证支持，或符合相关临床试验条件后，才把靶向治疗纳入讨论。"
+            )
+        if "预后" in intents:
+            return f"针对‘{question}’：现有 {labels} 及本次证据不足以量化该患者的复发风险或生存结局；变异的功能或致癌线索不能单独转化为个体预后。需结合分期、疾病负荷、既往治疗反应及患者状态评估。"
+        if "诊断与分型" in intents:
+            return f"针对‘{question}’：{labels} 可作为分子线索，但本次结果不足以单独确诊或确定分型；需结合病理形态、免疫表型及该疾病所需的分子/细胞遗传学检测。"
+        if "耐药" in intents:
+            return f"针对‘{question}’：单次检测到 {labels} 不能证明已发生特定药物耐药。需对照药物暴露、治疗前后样本和克隆比例变化，并结合该疾病的耐药临床证据判断。"
+        if "遗传风险" in intents:
+            return f"针对‘{question}’：当前肿瘤检测结果不能区分体细胞与胚系来源，不能据此判断家族遗传风险；如有指征，需经遗传咨询并用非肿瘤样本验证。"
+        if "功能与通路" in intents:
+            pathways = list(dict.fromkeys(p for v in variants for p in (v.molecular_annotation or {}).get("downstream_pathways", [])))
+            pathway_text = "、".join(pathways) or "尚无可确认的特异通路"
+            return f"针对‘{question}’：{labels} 的现有注释提示可能涉及{pathway_text}；这属于机制/功能线索，不能单独证明疾病因果关系或治疗敏感性，仍需位点级实验及疾病特异临床证据支持。"
+        if "补充检测" in intents:
+            return f"针对‘{question}’：下一步优先核对原始报告中的标准 HGVS、转录本、参考基因组、VAF 和测序质量；若问题涉及治疗选择，还需查证该疾病和治疗线次的临床证据或试验资格。"
+        return base
 
     def _question_intents(self, question: Optional[str]) -> list[str]:
         text = question or ""
@@ -3552,6 +3645,7 @@ class AnswerComposer:
         gates: list[SafetyGateResult],
         missing_information: list[str],
         decision_bucket: str,
+        question: Optional[str] = None,
     ) -> dict[str, Any]:
         direct_cards = [card for card in cards if card.disease_match == "DLBCL直接证据"]
         near_cards = [card for card in cards if card.disease_match == "LBCL近似证据"]
@@ -3561,13 +3655,25 @@ class AnswerComposer:
             provider_counts[card.provider] = provider_counts.get(card.provider, 0) + 1
         top_variant = variants[0] if variants else None
         top_gate = next((gate for gate in gates if gate.decision in {"ask_for_confirmation", "refuse", "downgrade"}), gates[0] if gates else None)
-        conclusion = "当前证据允许在边界内形成分子解释。"
-        if decision_bucket == "confirm":
-            conclusion = "当前结果需要医生确认后再下结论。"
-        elif decision_bucket == "downgrade":
-            conclusion = "当前结果只能作为线索性解释，不能直接作为患者级结论。"
-        elif not cards:
-            conclusion = "当前未检索到可用证据卡，需补充信息后再判断。"
+        general_conclusion = self._provisional_conclusion(
+            variants=variants,
+            cards=cards,
+            gates=gates,
+            decision_bucket=decision_bucket,
+        )
+        conclusion = self._question_conclusion(
+            question=question,
+            variants=variants,
+            cards=cards,
+            gates=gates,
+            decision_bucket=decision_bucket,
+        )
+        question_answer = self._clinical_question_answer(
+            variants=variants,
+            cards=cards,
+            intents=self._question_intents(question),
+        )
+        question_conclusion = conclusion
         has_blocking_missing = self._has_blocking_missing(variants)
         next_step = self._recommend_next_step(
             decision_bucket=decision_bucket,
@@ -3581,10 +3687,44 @@ class AnswerComposer:
             missing_information=missing_information,
             has_blocking_missing=has_blocking_missing,
         )
+        primary_label = "、".join(
+            dict.fromkeys(
+                " ".join(
+                    item
+                    for item in [
+                        variant.gene or "未识别基因",
+                        variant.protein_hgvs or variant.cdna_hgvs or variant.genomic_hgvs or variant.unresolved_position or "未明确位点",
+                    ]
+                    if item
+                )
+                for variant in variants
+            )
+        ) or "未识别标准变异"
+        if direct_cards:
+            evidence_summary = f"检索到 {len(direct_cards)} 条当前疾病直接证据。"
+        elif near_cards:
+            evidence_summary = f"检索到 {len(near_cards)} 条相近疾病证据，当前以外推参考为主。"
+        elif cards:
+            evidence_summary = f"检索到 {len(cards)} 条功能或数据库注释，尚未形成当前疾病直接证据。"
+        else:
+            evidence_summary = "当前未形成可展示证据卡，不能据此判断变异无临床意义。"
+        if decision_bucket == "allow":
+            clinical_implication = "可作为分子层面的临床讨论依据，但仍需结合疾病、病理和治疗背景。"
+        elif decision_bucket == "downgrade":
+            clinical_implication = "目前只能作为线索性解释，不宜单独用于患者级治疗决策。"
+        else:
+            clinical_implication = "当前信息存在需要核对的项目，暂不支持位点级确定性治疗判断。"
         return {
             "title": "医生摘要",
-            "conclusion": conclusion,
+            "question": question or "请分析该分子变异的临床意义及下一步建议。",
+            "question_intents": self._question_intents(question),
+            "conclusion": question_conclusion,
+            "general_conclusion": general_conclusion,
+            "question_answer": question_answer,
             "evidence_strength": decision_bucket,
+            "primary_variant_label": primary_label,
+            "evidence_summary": evidence_summary,
+            "clinical_implication": clinical_implication,
             "variant_count": len(variants),
             "card_count": len(cards),
             "direct_evidence_count": len(direct_cards),
@@ -3626,11 +3766,11 @@ class AnswerComposer:
 
     def _recommend_next_step(self, *, decision_bucket: str, missing_information: list[str], cards: list[EvidenceCard], has_blocking_missing: bool) -> str:
         if decision_bucket == "confirm":
-            return "请补充转录本、参考基因组版本和完整病理/检测报告后再讨论。"
+            return "当前结论为暂定的保守解释；若要升级为位点级或患者级结论，优先核对原始检测报告中的标准 HGVS、转录本、参考基因组版本及样本信息。"
         if not cards:
-            return "建议补充更明确的 HGVS 或原始检测报告。"
+            return "当前可得结论是临床意义未定，而非阴性；可先按现有结果完成病例讨论，后续有条件时补充标准 HGVS 或原始检测报告以重新评估。"
         if has_blocking_missing:
-            return "建议先补齐阻断性信息，再结合 DLBCL 直接证据进行临床讨论。"
+            return "当前结论仅限线索性解释；可先据此完成初步讨论，待核对阻断性信息后再升级证据等级。"
         if any(card.disease_match == "DLBCL直接证据" for card in cards):
             return "可作为 DLBCL 分子解释线索，建议结合病理和临床背景讨论。"
         if any(card.disease_match == "LBCL近似证据" for card in cards):
@@ -3713,6 +3853,178 @@ class AnswerComposer:
         return False
 
 
+class MolecularNarrativeComposer:
+    """Express already-gated evidence naturally without changing its meaning."""
+
+    def __init__(self, qwen_client: Optional[Any] = None) -> None:
+        self.qwen = qwen_client
+
+    def compose(
+        self,
+        *,
+        variants: list[NormalizedVariant],
+        cards: list[EvidenceCard],
+        gates: list[SafetyGateResult],
+        summary: dict[str, Any],
+        question: Optional[str],
+        missing_information: list[str],
+    ) -> dict[str, Any]:
+        fallback = self._fallback(
+            variants=variants,
+            cards=cards,
+            gates=gates,
+            summary=summary,
+            missing_information=missing_information,
+        )
+        if self.qwen is None or not getattr(self.qwen, "api_key", None):
+            return fallback
+        payload = {
+            "question": question or "请解释这些分子变异的临床意义。",
+            "disease": variants[0].disease if variants else "unknown",
+            "summary": {
+                "evidence_strength": summary.get("evidence_strength"),
+                "direct_evidence_count": summary.get("direct_evidence_count", 0),
+                "near_evidence_count": summary.get("near_evidence_count", 0),
+                "proxy_evidence_count": summary.get("proxy_evidence_count", 0),
+                "priority_action": summary.get("priority_action"),
+                "recommended_next_step": summary.get("recommended_next_step"),
+            },
+            "variants": [
+                {
+                    "variant_id": variant.variant_id,
+                    "label": " ".join(filter(None, [variant.gene, variant.protein_hgvs or variant.cdna_hgvs or variant.genomic_hgvs])),
+                    "mapping_status": variant.mapping_status,
+                    "molecular_annotation": variant.molecular_annotation,
+                    "oncogenicity": variant.oncogenicity,
+                    "warnings": variant.warnings,
+                }
+                for variant in variants
+            ],
+            "evidence_cards": [
+                {
+                    "evidence_id": card.evidence_id,
+                    "provider": card.provider,
+                    "claim": card.claim,
+                    "evidence_level": card.evidence_level,
+                    "disease_match": card.disease_match,
+                    "drug": card.drug,
+                    "limitations": card.limitations,
+                }
+                for card in cards[:12]
+            ],
+            "gates": [gate.to_dict() for gate in gates],
+            "missing_information": missing_information,
+        }
+        generated, degraded = self.qwen.compose_molecular_narrative(payload)
+        if not generated:
+            fallback["degraded_reason"] = degraded
+            return fallback
+        return self._validate(generated, fallback, variants, cards, gates)
+
+    def _validate(
+        self,
+        generated: dict[str, Any],
+        fallback: dict[str, Any],
+        variants: list[NormalizedVariant],
+        cards: list[EvidenceCard],
+        gates: list[SafetyGateResult],
+    ) -> dict[str, Any]:
+        result = dict(fallback)
+        for key in ("headline", "committee_conclusion", "treatment_recommendation", "next_step"):
+            value = str(generated.get(key) or "").strip()
+            if value:
+                result[key] = value
+        known_ids = {variant.variant_id for variant in variants}
+        reports = []
+        for item in generated.get("variant_reports") or []:
+            if not isinstance(item, dict) or item.get("variant_id") not in known_ids:
+                continue
+            reports.append({
+                "variant_id": item["variant_id"],
+                "summary": str(item.get("summary") or "").strip(),
+                "clinical_meaning": str(item.get("clinical_meaning") or "").strip(),
+                "limitations": str(item.get("limitations") or "").strip(),
+            })
+        if reports:
+            result["variant_reports"] = reports
+        direct = sum(card.disease_match == "DLBCL直接证据" for card in cards)
+        has_block = any(gate.decision in {"ask_for_confirmation", "refuse"} for gate in gates)
+        if direct == 0 and "不足以支持" not in result["treatment_recommendation"]:
+            result["treatment_recommendation"] += " 当前没有足够的 DLBCL 直接临床证据，不足以支持患者级确定性治疗决策。"
+        if has_block:
+            result["treatment_recommendation"] = "当前位点或证据信息仍需人工核对；在完成确认前，不支持据此作出位点级治疗判断。"
+        result["generated_by"] = "llm_narrative"
+        return result
+
+    def _fallback(
+        self,
+        *,
+        variants: list[NormalizedVariant],
+        cards: list[EvidenceCard],
+        gates: list[SafetyGateResult],
+        summary: dict[str, Any],
+        missing_information: list[str],
+    ) -> dict[str, Any]:
+        labels = "、".join(
+            " ".join(filter(None, [variant.gene, variant.protein_hgvs or variant.cdna_hgvs or variant.genomic_hgvs]))
+            for variant in variants
+        ) or "当前输入"
+        direct = [card for card in cards if card.disease_match == "DLBCL直接证据"]
+        near = [card for card in cards if card.disease_match == "LBCL近似证据"]
+        annotations = [card for card in cards if card not in direct and card not in near]
+        has_block = any(gate.decision in {"ask_for_confirmation", "refuse"} for gate in gates)
+        if direct:
+            evidence_text = f"检索结果中有 {len(direct)} 条与 DLBCL 直接匹配的证据，可作为当前疾病背景下的重点参考。"
+        elif near:
+            evidence_text = f"目前主要检索到 {len(near)} 条相近大 B 细胞淋巴瘤证据，和当前疾病存在一定关联，但仍属于近似证据。"
+        elif cards:
+            evidence_text = f"目前检索到 {len(cards)} 条记录，主要属于功能注释、数据库分类或其他疾病背景的外推信息。"
+        else:
+            evidence_text = "本次没有形成可展示的匹配证据卡；这不代表变异没有意义，而是当前信息不足以确认其临床作用。"
+        committee = f"本次识别到 {labels}。{evidence_text}"
+        if annotations and not direct:
+            committee += " 这些信息可以帮助理解变异可能涉及的蛋白功能和信号通路，但不能直接证明其会影响患者对某种治疗的反应。"
+        if has_block:
+            treatment = "当前位点或样本信息仍需人工核对；在完成确认前，不支持据此作出位点级治疗判断。"
+        elif direct:
+            treatment = "现有结果可纳入肿瘤多学科讨论，但是否改变治疗仍需结合证据类型、治疗线次、病理结果和指南适应证，不能仅凭单个变异直接决定用药。"
+        else:
+            treatment = "目前没有足够的 DLBCL 直接临床证据，不足以支持患者级确定性治疗决策；功能预测、通路相关性或其他癌种记录只能作为研究和病例讨论线索。"
+        next_step = str(summary.get("recommended_next_step") or summary.get("next_step") or "").strip()
+        if missing_information:
+            next_step = f"建议优先核对或补充：{'；'.join(missing_information[:4])}。" + (f" {next_step}" if next_step else "")
+        reports = []
+        for variant in variants:
+            ann = variant.molecular_annotation or {}
+            onco = variant.oncogenicity or {}
+            label = " ".join(filter(None, [variant.gene, variant.protein_hgvs or variant.cdna_hgvs or variant.genomic_hgvs]))
+            related = [card for card in cards if card.variant_id == variant.variant_id]
+            report_summary = f"{label or '该变异'} 已完成标准化和数据库检索。"
+            if ann.get("protein_impact_note"):
+                report_summary += f"现有注释提示：{ann['protein_impact_note']}。"
+            if onco.get("tier"):
+                report_summary += f"系统致癌性评分为 {onco.get('score', '?')} 分，分级为 {onco.get('tier_zh') or onco.get('tier')}。"
+            clinical = f"共形成 {len(related)} 条相关证据卡。"
+            if any(card.disease_match == "DLBCL直接证据" for card in related):
+                clinical += "其中存在 DLBCL 直接证据，可优先用于当前疾病背景下的讨论。"
+            else:
+                clinical += "尚未形成足以单独指导当前患者治疗的 DLBCL 直接证据。"
+            reports.append({
+                "variant_id": variant.variant_id,
+                "summary": report_summary,
+                "clinical_meaning": clinical,
+                "limitations": "数据库注释和计算预测不能替代病理诊断、实验验证或疾病特异性临床疗效证据。",
+            })
+        return {
+            "headline": str(summary.get("conclusion") or f"{labels} 的证据需要结合疾病背景综合判断"),
+            "committee_conclusion": committee,
+            "treatment_recommendation": treatment,
+            "next_step": next_step,
+            "variant_reports": reports,
+            "generated_by": "deterministic_fallback",
+        }
+
+
 class MolecularEvidenceService:
     CACHE_TTL_DAYS = 7
 
@@ -3780,6 +4092,7 @@ class MolecularEvidenceService:
         self.builder = EvidenceCardBuilder()
         self.safety_gate = SafetyGate()
         self.answer_composer = AnswerComposer()
+        self.narrative_composer = MolecularNarrativeComposer(self._get_qwen_client())
 
     def _get_qwen_client(self) -> Optional[Any]:
         api_key = (
@@ -3821,6 +4134,33 @@ class MolecularEvidenceService:
             )
         except Exception:
             return None
+
+    def _add_narrative(
+        self,
+        *,
+        variants: list[NormalizedVariant],
+        cards: list[EvidenceCard],
+        gates: list[SafetyGateResult],
+        doctor_summary: dict[str, Any],
+        question: Optional[str],
+        missing_information: list[str],
+    ) -> dict[str, Any]:
+        narrative = self.narrative_composer.compose(
+            variants=variants,
+            cards=cards,
+            gates=gates,
+            summary=doctor_summary,
+            question=question,
+            missing_information=missing_information,
+        )
+        enriched = dict(doctor_summary)
+        enriched["narrative"] = narrative
+        enriched["headline"] = narrative.get("headline") or enriched.get("conclusion")
+        enriched["conclusion"] = narrative.get("committee_conclusion") or enriched.get("conclusion")
+        enriched["treatment_recommendation"] = narrative.get("treatment_recommendation") or ""
+        enriched["recommended_next_step"] = narrative.get("next_step") or enriched.get("recommended_next_step")
+        enriched["variant_reports"] = narrative.get("variant_reports") or []
+        return enriched
 
     def _build_resolver(self, provider_mode: Optional[str]) -> Optional[VariantResolver]:
         mode = (provider_mode or os.getenv("MOLECULAR_EVIDENCE_PROVIDER_MODE", "live")).strip().lower()
@@ -3927,9 +4267,9 @@ class MolecularEvidenceService:
         # also bump the version string so existing v9 entries do not shadow the new paths.
         cache_key = self._make_cache_key(
             text=text, disease=disease, sample_type=sample_type, genome_build=genome_build,
-            transcript=transcript, variant_type=variant_type, provider_name=f"{self.provider_mode}:{self.agent_mode_effective}:providers-v12-oncoscore",
+            transcript=transcript, variant_type=variant_type, provider_name=f"{self.provider_mode}:{self.agent_mode_effective}:providers-v13-natural-narrative",
         )
-        cached = self._load_cache(cache_key)
+        cached = None if self.provider_mode == "live" else self._load_cache(cache_key)
         if cached is not None:
             result = self._result_from_payload(cached, cache_hit=True, cache_key=cache_key)
             log_id = self._write_audit_log(
@@ -3955,11 +4295,16 @@ class MolecularEvidenceService:
             variant_type=variant_type,
         )
         if not variants:
+            no_variant_missing = ["未识别到标准变异写法，请检查基因与 HGVS（如 MYD88 p.L265P）"]
             answer, doctor_summary = self.answer_composer.compose(
                 variants=[], cards=[], gates=[],
-                missing_information=["未识别到标准变异写法，请检查基因与 HGVS（如 MYD88 p.L265P）"],
+                missing_information=no_variant_missing,
                 global_warnings=self._base_global_warnings(),
                 question=question,
+            )
+            doctor_summary = self._add_narrative(
+                variants=[], cards=[], gates=[], doctor_summary=doctor_summary,
+                question=question, missing_information=no_variant_missing,
             )
             meta = {
                 "provider_mode": self.provider_mode,
@@ -4025,10 +4370,15 @@ class MolecularEvidenceService:
         cards.sort(key=self.answer_composer._card_rank)
         missing_by_variant, missing = self._collect_missing_information(variants)
         global_warnings = self._build_global_warnings(provider_status)
+        combined_missing = missing["blocking"] + missing["advisory"]
         answer, doctor_summary = self.answer_composer.compose(
             variants=variants, cards=cards, gates=gates,
-            missing_information=missing["blocking"] + missing["advisory"],
+            missing_information=combined_missing,
             global_warnings=global_warnings, question=question,
+        )
+        doctor_summary = self._add_narrative(
+            variants=variants, cards=cards, gates=gates, doctor_summary=doctor_summary,
+            question=question, missing_information=combined_missing,
         )
         meta = {
             "provider_mode": self.provider_mode,
@@ -4101,9 +4451,9 @@ class MolecularEvidenceService:
         }
         cache_key = self._make_cache_key(
             text=text, disease=disease, sample_type=sample_type, genome_build=genome_build,
-            transcript=transcript, variant_type=variant_type, provider_name=f"{self.provider_mode}:{self.agent_mode_effective}:providers-v12-oncoscore",
+            transcript=transcript, variant_type=variant_type, provider_name=f"{self.provider_mode}:{self.agent_mode_effective}:providers-v13-natural-narrative",
         )
-        cached = self._load_cache(cache_key)
+        cached = None if self.provider_mode == "live" else self._load_cache(cache_key)
         if cached is not None:
             yield {"type": "status", "stage": "cache", "label": "命中缓存，直接返回上次结果", "detail": {"cache_key": cache_key[:16]}}
             result = self._result_from_payload(cached, cache_hit=True, cache_key=cache_key)
@@ -4170,6 +4520,7 @@ class MolecularEvidenceService:
             except TypeError:
                 raw_records, agent_trace, provider_status, resolver_status = self.agent.run(variants)
 
+        yield {"type": "status", "stage": "cards", "label": "已完成数据库检索，正在生成证据卡片…", "detail": {"record_count": len(raw_records)}}
         cards, gates = self._build_cards_and_gates(raw_records, variants)
         for extra_batch in (
             self._extended_enrichment_records(variants, agent_trace, provider_status),
@@ -4190,16 +4541,23 @@ class MolecularEvidenceService:
             )
             cards = self._dedupe_evidence_cards(list(cards) + batch_cards)
             gates = list(gates) + batch_gates
+        yield {"type": "status", "stage": "safety", "label": "正在进行证据分级与安全检查…", "detail": {"card_count": len(cards), "gate_count": len(gates)}}
         cards.sort(key=self.answer_composer._card_rank)
         missing_by_variant, missing = self._collect_missing_information(variants)
         global_warnings = self._build_global_warnings(provider_status)
+        combined_missing = missing["blocking"] + missing["advisory"]
+        yield {"type": "status", "stage": "compose", "label": "正在生成肿瘤委员会结论…", "detail": {"variant_count": len(variants), "card_count": len(cards)}}
         answer, doctor_summary = self.answer_composer.compose(
             variants=variants,
             cards=cards,
             gates=gates,
-            missing_information=missing["blocking"] + missing["advisory"],
+            missing_information=combined_missing,
             global_warnings=global_warnings,
             question=question,
+        )
+        doctor_summary = self._add_narrative(
+            variants=variants, cards=cards, gates=gates, doctor_summary=doctor_summary,
+            question=question, missing_information=combined_missing,
         )
         meta = {
             "provider_mode": self.provider_mode,
@@ -4329,9 +4687,29 @@ class MolecularEvidenceService:
         onco_by_variant: dict[str, str] = {}
         domain_by_variant: dict[str, bool] = {}
         deleterious_by_variant: dict[str, list[bool]] = {}
+        sop_by_variant: dict[str, dict[str, Any]] = {}
         for record in raw_records:
             vid = str(record.raw_response.get("variant_id") or "")
             raw = record.raw_response
+            if vid:
+                structured_sop = raw.get("sop_criteria")
+                if isinstance(structured_sop, dict):
+                    sop_by_variant.setdefault(vid, {}).update(
+                        {str(key): value for key, value in structured_sop.items()}
+                    )
+                for key in (
+                    "oncogenic_null_variant", "same_amino_acid_oncogenic",
+                    "robust_functional_oncogenic", "hotspot_ge50_samples",
+                    "critical_functional_domain", "inframe_or_tsg_stoploss",
+                    "hotspot_10_to_49_samples", "nearby_oncogenic_missense",
+                    "computational_support", "single_etiology_gene",
+                    "hotspot_under_10_samples", "absent_gnomad_controls",
+                    "gnomad_af_gt_5pct", "gnomad_af_gt_1pct",
+                    "robust_functional_no_oncogenic", "computational_no_support",
+                    "synonymous_no_splice_effect",
+                ):
+                    if raw.get(key) is not None:
+                        sop_by_variant.setdefault(vid, {})[key] = raw.get(key)
             for key in ("allele_freq", "gnomad_af"):
                 value = raw.get(key)
                 if isinstance(value, (int, float)) and value >= 0:
@@ -4373,6 +4751,7 @@ class MolecularEvidenceService:
                 hotspot=hotspot_by_variant.get(variant.variant_id),
                 in_functional_domain=domain_by_variant.get(variant.variant_id),
                 oncokb_oncogenicity=onco_by_variant.get(variant.variant_id),
+                sop_evidence=sop_by_variant.get(variant.variant_id),
             )
             payload = result.to_dict()
             variant.oncogenicity = payload

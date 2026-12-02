@@ -1320,7 +1320,6 @@ function renderMolecularCard(payload) {
   const variants = Array.isArray(mol.variants) ? mol.variants : [];
   const evidence = Array.isArray(mol.evidence) ? mol.evidence : [];
   if (!variants.length && !evidence.length) return '';
-  const isMock = mol.provider_mode && mol.provider_mode !== 'live';
   const variantRows = variants.map((v) => {
     const hgvs = v.protein_hgvs || v.cdna_hgvs || v.genomic_hgvs || v.unresolved_position || '未明确位点';
     return `
@@ -1355,7 +1354,7 @@ function renderMolecularCard(payload) {
     <div class="mol-card" id="mol-card-${escapeHtml(String((payload.run_id || 'x')))}">
       <div class="mol-head">
         <span class="mol-title">分子证据 · CIViC / ClinVar / gnomAD / MyVariant / VEP</span>
-        ${isMock ? '<span class="mol-badge mock">演示数据 · 非实时</span>' : '<span class="mol-badge live">实时检索</span>'}
+        <span class="mol-badge live">实时检索</span>
       </div>
       ${variantRows ? `
       <table class="mol-variants">
@@ -3145,18 +3144,51 @@ async function consumeSSE(resp, assistant, userNode = null) {
   }
 }
 
-function appendCaseAnalysisResult({ question, payload, dataSource }) {
+function beginCaseAnalysis({ question, dataSource }) {
   const leaf = state.messages.length ? state.messages[state.messages.length - 1] : null;
   const parentId = leaf && !leaf.pending ? leaf.id : null;
-  const userNode = createNode({ role: 'user', content: `病例分析：${question}`, parentId });
+  const userNode = createNode({ role: 'user', content: `病例分析问题：${question}`, parentId });
   const assistant = createNode({
     role: 'assistant',
-    content: payload.answer_markdown || '',
+    content: '',
     parentId: userNode.id,
-    payload,
-    pending: false,
+    pending: true,
   });
   assistant.dataSource = dataSource || state.dataSource;
+  const progress = [
+    { stage: 'case_parse', label: '正在解析病例信息' },
+    { stage: 'clinical_extract', label: '提取诊断、治疗史和当前状态' },
+    { stage: 'evidence_route', label: '匹配指南、相似病例和分子证据' },
+    { stage: 'synthesis', label: '综合证据并形成结论' },
+  ];
+  assistant.statusSteps = [progress[0]];
+  let progressIndex = 1;
+  assistant.caseProgressTimer = window.setInterval(() => {
+    if (!assistant.pending || progressIndex >= progress.length) {
+      window.clearInterval(assistant.caseProgressTimer);
+      assistant.caseProgressTimer = null;
+      return;
+    }
+    assistant.statusSteps.push(progress[progressIndex]);
+    progressIndex += 1;
+    renderChat();
+  }, 900);
+  rebuildActivePath();
+  renderChat();
+  els.chatLog.scrollTop = els.chatLog.scrollHeight;
+  return assistant;
+}
+
+function appendCaseAnalysisResult({ question, payload, dataSource, assistant = null }) {
+  const target = assistant || beginCaseAnalysis({ question, dataSource });
+  target.pending = false;
+  if (target.caseProgressTimer) {
+    window.clearInterval(target.caseProgressTimer);
+    target.caseProgressTimer = null;
+  }
+  target.content = payload.answer_markdown || '';
+  target.payload = payload;
+  target.dataSource = dataSource || state.dataSource;
   state.lastPayload = payload;
   rebuildActivePath();
   persistChatState();
@@ -3667,22 +3699,36 @@ els.caseForm?.addEventListener('submit', async (e) => {
   }
   const submitBtn = els.caseForm.querySelector('button[type="submit"]');
   const oldText = submitBtn?.textContent || '开始分析';
+  let pendingAssistant = null;
   if (submitBtn) {
     submitBtn.disabled = true;
     submitBtn.textContent = '分析中…';
   }
   try {
+    closeCaseModal();
+    pendingAssistant = beginCaseAnalysis({ question, dataSource });
     const resp = await api('/api/cases/analyze', {
       method: 'POST',
       body: JSON.stringify({ case_text: caseText, question, data_source: dataSource }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
+      if (pendingAssistant) {
+        pendingAssistant.pending = false;
+        if (pendingAssistant.caseProgressTimer) window.clearInterval(pendingAssistant.caseProgressTimer);
+        pendingAssistant.content = formatApiDetail(data) || '病例分析失败';
+        pendingAssistant.payload = emptyAnswerPayload(pendingAssistant.content);
+        rebuildActivePath();
+        renderChat();
+      }
       showCaseError(formatApiDetail(data) || '病例分析失败');
       return;
     }
     const payload = data.qa_payload || {};
     payload.answer_markdown = [
+      '## 临床问题',
+      question,
+      '',
       '## 病例结构化摘要',
       data.case_summary || '',
       '',
@@ -3690,9 +3736,16 @@ els.caseForm?.addEventListener('submit', async (e) => {
       data.answer_markdown || payload.answer_markdown || '',
     ].join('\n');
     payload.data_source = data.data_source || dataSource;
-    closeCaseModal();
-    appendCaseAnalysisResult({ question, payload, dataSource: payload.data_source });
+    appendCaseAnalysisResult({ question, payload, dataSource: payload.data_source, assistant: pendingAssistant });
   } catch {
+    if (pendingAssistant) {
+      pendingAssistant.pending = false;
+      if (pendingAssistant.caseProgressTimer) window.clearInterval(pendingAssistant.caseProgressTimer);
+      pendingAssistant.content = '病例分析失败，请稍后重试。';
+      pendingAssistant.payload = emptyAnswerPayload(pendingAssistant.content);
+      rebuildActivePath();
+      renderChat();
+    }
     showCaseError('网络错误，请稍后重试');
   } finally {
     if (submitBtn) {

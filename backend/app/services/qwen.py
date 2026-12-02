@@ -14,6 +14,7 @@ from backend.app.prompts import (
     EVIDENCE_GATE_SYSTEM,
     GENERAL_MEDICAL_SYSTEM,
     INTENT_CLASSIFY_SYSTEM,
+    MOLECULAR_NARRATIVE_SYSTEM_PROMPT,
     SYSTEM_PROMPT,
     agent_system_prompt_for_source,
     build_evidence_prompt,
@@ -240,6 +241,26 @@ class QwenClient:
         if tool_calls:
             assistant_msg["tool_calls"] = tool_calls
         return assistant_msg, tool_calls, None
+
+    def compose_molecular_narrative(self, payload: Dict[str, object]) -> Tuple[Optional[Dict[str, object]], Optional[str]]:
+        """Turn gated molecular evidence into structured natural-language copy."""
+        if not self.api_key:
+            return None, "narrative_no_api_key"
+        try:
+            content = self._chat_text(
+                [
+                    {"role": "system", "content": MOLECULAR_NARRATIVE_SYSTEM_PROMPT},
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+                ],
+                temperature=0.2,
+                timeout=45,
+            )
+            parsed = _parse_json_object(content)
+            if not isinstance(parsed, dict):
+                return None, "narrative_invalid_json"
+            return parsed, None
+        except (requests.RequestException, KeyError, ValueError, RuntimeError) as exc:
+            return None, f"narrative_failed:{type(exc).__name__}"
 
     def classify_intent(
         self,

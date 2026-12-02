@@ -68,6 +68,10 @@ def test_molecular_evidence_query_smoke(client: TestClient):
     assert body["answer"]["markdown"].startswith("## 直接回答")
     assert body["summary"]["priority_action"]
     assert body["summary"]["next_step"]
+    assert body["summary"]["headline"]
+    assert body["summary"]["treatment_recommendation"]
+    assert body["summary"]["narrative"]["committee_conclusion"]
+    assert len(body["summary"]["variant_reports"]) == 2
     assert "## 证据依据" not in body["answer"]["markdown"]
     assert "## 使用边界" in body["answer"]["markdown"]
     all_gates = body["safety"]["variant_gates"] + body["safety"]["card_gates"]
@@ -99,6 +103,7 @@ def test_molecular_evidence_query_smoke(client: TestClient):
     for card in body["evidence"]:
         assert card["variant_id"]
         assert card["gate"] is not None
+        assert card["source_url"].startswith("https://")
     assert len(body["safety"]["variant_gates"]) == len(body["variants"])
     assert len(body["safety"]["card_gates"]) == len(body["evidence"])
 

@@ -52,6 +52,22 @@ def test_hotspot_like_variant_reaches_lo_and_triggers_literature():
     assert result.triggers_literature is True
 
 
+def test_clingen_sop_point_values_and_criteria_are_exposed():
+    scorer = SomaticOncogenicityScorer()
+    result = scorer.score(
+        variant_id="var_sop",
+        gene="TP53",
+        variant_type="nonsense",
+        sop_evidence={"oncogenic_null_variant": True, "absent_gnomad_controls": True},
+    )
+    assert result.score == 9
+    assert result.tier == "LO"
+    assert result.criteria_applied == ["OP4", "OVS1"]
+    payload = result.to_dict()
+    assert payload["framework_pmid"] == "35101336"
+    assert payload["point_scale"]["very_strong"] == 8
+
+
 def test_empty_evidence_defaults_to_vus_without_forcing():
     scorer = SomaticOncogenicityScorer()
     result = scorer.score(variant_id="var_y", gene="GENEX", cards=[])
