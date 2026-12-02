@@ -47,7 +47,7 @@ body{
 }
 .sidebar-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-shrink:0}
 .brand{display:flex;align-items:center;gap:10px;padding:6px 8px}
-.brand-badge{width:34px;height:34px;border-radius:var(--r-md);display:grid;place-items:center;color:#fff;background:linear-gradient(145deg,var(--brand),#ff9b6a);box-shadow:0 10px 25px rgba(229,111,61,.35);font-weight:700}
+.brand-badge{width:34px;height:34px;border-radius:var(--r-md);display:grid;place-items:center;color:#fff;background:linear-gradient(145deg,var(--brand),#ff9b6a);box-shadow:0 10px 25px rgba(229,111,61,.35);font-weight:700;font-size:12px;letter-spacing:0}
 .brand-title{font-weight:700;font-size:16px}
 .icon-btn{border:1px solid var(--line);background:#fff;border-radius:var(--r-md);width:36px;height:36px;cursor:pointer;color:var(--text)}
 .new-chat-btn{width:100%;border-radius:var(--r-full);padding:12px 14px;font-weight:700;flex-shrink:0}
@@ -415,10 +415,10 @@ a.composer-chip{text-decoration:none;color:inherit}
 .chip-wrap:has(.source-menu:not([hidden])) .composer-chip[data-tip]::after{opacity:0!important}
 .badge.pubmed{background:#eeeae6;color:#5c534c}
 .badge.tier-e1{background:rgba(22,163,74,.15);color:#166534}
-.badge.tier-e2{background:#eeeae6;color:#5c534c}
+.badge.tier-e2{background:rgba(37,99,235,.12);color:#1d4ed8}
 .badge.tier-e3{background:#eeeae6;color:#5c534c}
-.badge.tier-e4{background:#eeeae6;color:#5c534c}
-.badge.tier-e5{background:#eeeae6;color:#5c534c}
+.badge.tier-e4{background:rgba(217,119,6,.14);color:#b45309}
+.badge.tier-e5{background:rgba(185,28,28,.10);color:#9b1c1c}
 .badge.in-guideline{background:#eeeae6;color:#5c534c}
 .rmeta-lines{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
 .rmeta-line{line-height:1.4;word-break:break-word}
