@@ -81,10 +81,14 @@
     .hist-label button:hover{color:var(--danger-text)}
     .hist-group{margin-bottom:8px;display:flex;flex-direction:column;gap:2px}
     .hist-item{
-      padding:7px 10px;border-radius:8px;font-size:13px;color:var(--text-2);
+      display:flex;align-items:flex-start;gap:6px;padding:7px 8px 7px 10px;border-radius:8px;font-size:13px;color:var(--text-2);
       cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:1px solid transparent;
     }
     .hist-item:hover{background:#fff}
+    .hist-item-main{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis}
+    .hist-delete{display:none;flex:0 0 auto;width:22px;height:22px;border:0;border-radius:6px;background:transparent;color:var(--text-3);cursor:pointer;font-size:16px;line-height:20px;font-family:inherit}
+    .hist-item:hover .hist-delete,.hist-item.active .hist-delete{display:block}
+    .hist-delete:hover{background:var(--danger-soft);color:var(--danger-text)}
     .hist-item.active{background:var(--brand-soft);color:var(--brand-deep);font-weight:500}
     .hist-item .hm{display:block;font-size:11px;color:var(--text-3);font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .hist-empty{font-size:12.5px;color:var(--text-3);padding:6px 10px}
@@ -286,6 +290,10 @@
     .agent-activity.complete .agent-current{color:var(--ok-text)}
     .agent-activity.complete .agent-current::before{content:'✓';width:auto;height:auto;background:none;box-shadow:none;animation:none;font-weight:700}
     .agent-activity.collapsed{opacity:0;max-height:0;padding-top:0;padding-bottom:0;margin-top:0;margin-bottom:0;pointer-events:none}
+    .conversation-turn{max-width:920px;margin:0 auto 22px;padding-bottom:18px;border-bottom:1px solid var(--border)}
+    .conversation-turn:last-child{border-bottom:0}
+    .turn-query{width:fit-content;max-width:min(720px,92%);margin:4px 0 12px auto;padding:9px 13px;border-radius:13px 13px 4px 13px;background:var(--brand-softer);color:var(--text);font-size:12.5px;line-height:1.55}
+    .turn-query strong{display:block;margin-bottom:2px;color:var(--brand-deep);font-size:10.5px;font-weight:600}
     .progressive-results{opacity:1}
     .reveal-item{opacity:0;transform:translateY(7px);transition:opacity .24s ease,transform .24s ease}
     .reveal-item.visible{opacity:1;transform:translateY(0)}
@@ -473,7 +481,10 @@
 
       const HISTORY_KEY = 'gf_molecular_evidence_history_v3';
       const HISTORY_LIMIT = 30;
-      const state = { lastPayload: null, history: [], cardFilter: 'all', openBlocks: new Set(), activeSection: 0 };
+      const state = { lastPayload: null, history: [], cardFilter: 'all', openBlocks: new Set(), activeSection: 0, activeHistoryIndex: -1, conversationTurns: [], activeConversationId: null };
+      function createConversationId() {
+        return globalThis.crypto?.randomUUID?.() || `chat-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+      }
 
       /* ---------------- 工具函数 ---------------- */
       function toast(msg){
@@ -828,10 +839,18 @@
       }
 
       /* ---------------- 主渲染 ---------------- */
-      function renderResult(payload) {
+      function renderTurnQuery(payload) {
+        const query = payload?.query || {};
+        const variantsText = String(query.variants_text || '').trim();
+        const question = String(query.question || '').trim();
+        if (!variantsText && !question) return '';
+        return `<div class="turn-query"><strong>本轮问题</strong>${escapeHtml(variantsText || '分子证据查询')}${question ? `<br>${escapeHtml(question)}` : ''}</div>`;
+      }
+
+      function renderResult(payload, target = els.resultStack) {
         state.lastPayload = payload;
         if (els.emptyState) els.emptyState.hidden = true;
-        els.resultStack.hidden = false;
+        if (target === els.resultStack) els.resultStack.hidden = false;
         const variants = payload.variants || [];
         const cards = (payload.evidence || []).filter(isDisplayableCard);
         const gates = [...(payload.safety?.variant_gates || []), ...(payload.safety?.card_gates || [])];
@@ -847,7 +866,7 @@
         const firstVariant = variants[0] || {};
         const clinccivcCount = variants.reduce((count, variant) => count + (variant.clinccivc?.contributions?.length || 0), 0);
         const traceCount = Array.isArray(payload.audit?.agent_trace) ? payload.audit.agent_trace.length : 0;
-        els.resultStack.innerHTML =
+        const resultMarkup =
           `<div class="result-header"><strong>分子模式解读报告</strong><span class="result-mode">${sourceMode}</span><span class="chip gray">${escapeHtml(String(variants.length))} 个变异</span><span class="chip gray">疾病 ${escapeHtml(payload.query?.disease || 'DLBCL')}</span></div>` +
           renderVerdict(payload) +
           `<section class="result-section rationale-section evidence-section"><div class="result-section-title" data-rationale-toggle><span class="num">2</span>输出 2 · 理由 <span class="hint">证据基础与推理路径</span><span class="spacer"></span>${CHEVRON}</div>${cards.length ? renderFilters(payload) + renderEvidence(payload) : renderEvidence(payload)}</section>` +
@@ -855,7 +874,8 @@
           `<section class="result-section audit-section"><div class="result-section-title"><span class="num">4</span>审计轨迹 <span class="hint">${traceCount} 项记录</span></div>${renderAudit(payload)}</section>` +
           renderSafety(payload) +
           renderBackToQA(payload);
-        bindDynamic();
+        target.innerHTML = `${renderTurnQuery(payload)}${resultMarkup}`;
+        bindDynamic(target, payload);
       }
       function delay(ms) { return new Promise((resolve) => window.setTimeout(resolve, ms)); }
       async function streamTextInto(element, text, chunkSize = 6, interval = 24) {
@@ -895,7 +915,7 @@
         activity.complete();
         const container = document.createElement('div');
         container.className = 'progressive-results';
-        els.resultStack.appendChild(container);
+        activity.turnRoot.appendChild(container);
         const header = document.createElement('div');
         header.className = 'result-header';
         header.innerHTML = `<strong>分子模式解读报告</strong><span class="result-mode">${zh(payload.meta?.provider_mode || 'live')}</span><span class="chip gray">${escapeHtml(String(variants.length))} 个变异</span><span class="chip gray">疾病 ${escapeHtml(payload.query?.disease || 'DLBCL')}</span>`;
@@ -945,7 +965,7 @@
         for (const child of [...tail.children]) { container.appendChild(child); revealElement(child); }
         await delay(260);
         activity.collapse();
-        bindDynamic();
+        bindDynamic(container, payload);
       }
       // Send the same variants back to the guideline Q&A page so the doctor can
       // ask "should this change my treatment choice?" with context preserved.
@@ -959,8 +979,8 @@
           <a class="btn ghost" href="${escapeHtml(href)}">带着这些变异去问指南问答</a>
         </div>`;
       }
-      function bindDynamic() {
-        const resultSections = [...els.resultStack.querySelectorAll('.result-section')];
+      function bindDynamic(scope = els.resultStack, payload = state.lastPayload) {
+        const resultSections = [...scope.querySelectorAll('.result-section')];
         resultSections.forEach((section, index) => {
           section.classList.toggle('active', index === state.activeSection);
           section.addEventListener('click', () => {
@@ -968,10 +988,18 @@
             resultSections.forEach((item, itemIndex) => item.classList.toggle('active', itemIndex === index));
           });
         });
-        els.resultStack.querySelectorAll('[data-card-filter]').forEach((btn) => {
-          btn.addEventListener('click', () => { state.cardFilter = btn.dataset.cardFilter || 'all'; if (state.lastPayload) renderResult(state.lastPayload); });
+        scope.querySelectorAll('[data-card-filter]').forEach((btn) => {
+          btn.addEventListener('click', (event) => {
+            event.stopPropagation();
+            if (!payload) return;
+            state.cardFilter = btn.dataset.cardFilter || 'all';
+            const section = btn.closest('.evidence-section');
+            if (!section) return;
+            section.innerHTML = `<div class="result-section-title" data-rationale-toggle><span class="num">2</span>输出 2 · 理由 <span class="hint">证据基础与推理路径</span><span class="spacer"></span>${CHEVRON}</div>${renderFilters(payload)}${renderEvidence(payload)}`;
+            bindDynamic(section, payload);
+          });
         });
-        els.resultStack.querySelectorAll('[data-me-key]').forEach((head) => {
+        scope.querySelectorAll('[data-me-key]').forEach((head) => {
           head.addEventListener('click', () => {
             const block = head.closest('.me-block'); if (!block) return;
             const key = head.getAttribute('data-me-key');
@@ -989,15 +1017,19 @@
         const list = state.history || [];
         if (!list.length) { els.historyList.innerHTML = '<div class="hist-empty">暂无历史，查询后自动保存到本地。</div>'; return; }
         els.historyList.innerHTML = list.map((item, idx) => `
-          <div class="hist-item ${idx === 0 ? 'active' : ''}" data-history-index="${idx}" title="${escapeHtml(item.variantsText || '')}">
-            ${escapeHtml(item.label || '未命名查询')}
-            <span class="hm">${escapeHtml(formatRetrievedAt(item.retrieved_at))} · ${escapeHtml(String(item.variantCount ?? 0))} 变异 · ${escapeHtml(String(item.evidenceCount ?? 0))} 证据</span>
+          <div class="hist-item ${idx === state.activeHistoryIndex ? 'active' : ''}" data-history-index="${idx}" title="${escapeHtml(item.variantsText || '')}">
+            <div class="hist-item-main">
+              ${escapeHtml(item.label || '未命名查询')}
+              <span class="hm">${escapeHtml(formatRetrievedAt(item.retrieved_at))} · ${escapeHtml(String(item.variantCount ?? 0))} 变异 · ${escapeHtml(String(item.evidenceCount ?? 0))} 证据</span>
+            </div>
+            <button class="hist-delete" type="button" data-delete-history title="删除这条历史" aria-label="删除这条历史">×</button>
           </div>`).join('');
       }
       function addHistoryEntry(payload, variantsText) {
         const gates = [...(payload.safety?.variant_gates || []), ...(payload.safety?.card_gates || [])];
         const warnCount = gates.filter((g) => g.decision === 'downgrade' || g.decision === 'ask_for_confirmation' || g.decision === 'refuse').length;
         const entry = {
+          id: createConversationId(),
           label: String(variantsText || '分子证据查询').slice(0, 40),
           variantsText: String(variantsText || '').slice(0, 200),
           retrieved_at: payload.meta?.retrieved_at || new Date().toISOString(),
@@ -1006,7 +1038,8 @@
           gateState: warnCount ? 'warn' : 'ok',
           payload,
         };
-        state.history = [entry, ...state.history.filter((item) => item.retrieved_at !== entry.retrieved_at)].slice(0, HISTORY_LIMIT);
+        state.history = [entry, ...state.history].slice(0, HISTORY_LIMIT);
+        state.activeHistoryIndex = 0;
         try { localStorage.setItem(HISTORY_KEY, JSON.stringify(state.history)); } catch { /* ignore */ }
         renderHistory();
       }
@@ -1015,7 +1048,18 @@
           const raw = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
           state.history = Array.isArray(raw) ? raw : [];
         } catch { state.history = []; }
+        state.history = state.history.map((item) => ({ ...item, id: item.id || createConversationId() }));
+        try { localStorage.setItem(HISTORY_KEY, JSON.stringify(state.history)); } catch { /* ignore */ }
+        const params = new URLSearchParams(location.search || '');
+        const deepLinkVariants = params.get('variants');
+        const deepLinkQuestion = params.get('question') || '';
+        const activeIndex = state.history.findIndex((item) => item.payload && (
+          (deepLinkVariants && String(item.variantsText || '').trim() === deepLinkVariants.trim()) ||
+          (deepLinkQuestion && String(item.payload?.query?.question || '').trim() === deepLinkQuestion.trim())
+        ));
+        state.activeHistoryIndex = activeIndex >= 0 ? activeIndex : (state.history[0]?.payload ? 0 : -1);
         renderHistory();
+        if (state.activeHistoryIndex >= 0) renderResult(state.history[state.activeHistoryIndex].payload);
       }
 
       /* ---------------- 复制 ---------------- */
@@ -1046,17 +1090,47 @@
       els.historyList.addEventListener('click', (e) => {
         const card = e.target.closest('.hist-item');
         if (!card || card.dataset.historyIndex === undefined) return;
-        const item = state.history[Number(card.dataset.historyIndex)];
+        const index = Number(card.dataset.historyIndex);
+        if (e.target.closest('[data-delete-history]')) {
+          const item = state.history[index];
+          if (!item) return;
+          if (!confirm(`确认删除“${item.label || '未命名查询'}”这条历史？`)) return;
+          state.history.splice(index, 1);
+          if (state.activeHistoryIndex === index) {
+            state.activeHistoryIndex = -1;
+            state.lastPayload = null;
+            els.resultStack.hidden = true;
+            els.resultStack.innerHTML = '';
+            if (els.emptyState) els.emptyState.hidden = false;
+            els.topTitle.textContent = '分子证据 · 等待查询';
+            els.heroStateBadge.textContent = '等待查询';
+            els.heroStateBadge.className = 'chip gray';
+            els.heroMeta.textContent = '输入分子信息，例如 MYD88 p.L265P, CD79B p.Y196H…';
+          } else if (state.activeHistoryIndex > index) {
+            state.activeHistoryIndex -= 1;
+          }
+          try {
+            if (state.history.length) localStorage.setItem(HISTORY_KEY, JSON.stringify(state.history));
+            else localStorage.removeItem(HISTORY_KEY);
+          } catch { /* ignore */ }
+          renderHistory();
+          toast('已删除这条历史');
+          return;
+        }
+        const item = state.history[index];
         if (!item?.payload) return;
+        state.activeHistoryIndex = Number(card.dataset.historyIndex);
         els.historyList.querySelectorAll('.hist-item').forEach((el) => el.classList.remove('active'));
         card.classList.add('active');
         state.openBlocks = new Set();
+        state.conversationTurns = [];
         renderResult(item.payload);
       });
 
       /* ---------------- 顶部按钮 ---------------- */
       els.newChatBtn.addEventListener('click', () => {
-        state.lastPayload = null; state.cardFilter = 'all'; state.openBlocks = new Set(); state.activeSection = 0;
+        state.lastPayload = null; state.cardFilter = 'all'; state.openBlocks = new Set(); state.activeSection = 0; state.activeHistoryIndex = -1; state.conversationTurns = [];
+        renderHistory();
         els.resultStack.hidden = true; els.resultStack.innerHTML = '';
         if (els.emptyState) els.emptyState.hidden = false;
         els.topTitle.textContent = '分子证据 · 等待查询';
@@ -1069,6 +1143,7 @@
         if (!state.history.length) { toast('暂无历史可清空'); return; }
         if (!confirm('确认清空所有本地查询历史？')) return;
         state.history = [];
+        state.activeHistoryIndex = -1;
         localStorage.removeItem(HISTORY_KEY);
         renderHistory();
       });
@@ -1198,13 +1273,15 @@
         };
         return labels[tool] || '';
       }
-      function createAgentActivity(variantsText) {
+      function createAgentActivity(variantsText, questionText = '') {
         const startedAt = Date.now();
         const detailLabels = new Set();
         let activeStage = 0;
         let stopped = false;
         els.resultStack.hidden = false;
-        els.resultStack.innerHTML = `<div class="agent-activity">
+        const turnRoot = document.createElement('article');
+        turnRoot.className = 'conversation-turn';
+        turnRoot.innerHTML = `<div class="turn-query"><strong>本轮问题</strong>${escapeHtml(variantsText)}${questionText ? `<br>${escapeHtml(questionText)}` : ''}</div><div class="agent-activity">
           <div class="agent-activity-head"><div class="agent-avatar">AI</div><div class="agent-activity-name">分子证据智能体</div><div class="agent-elapsed">已处理 0s</div></div>
           <div class="agent-current">正在解析输入的分子变异…</div>
           <ul class="agent-stages">${AGENT_STAGES.map(([pending]) => `<li class="agent-stage"><span class="mark">○</span><span>${escapeHtml(pending)}</span></li>`).join('')}</ul>
@@ -1212,7 +1289,9 @@
           <div class="agent-details" hidden></div>
           <div class="agent-query">正在分析：${escapeHtml(variantsText)}</div>
         </div>`;
-        const root = els.resultStack.querySelector('.agent-activity');
+        els.resultStack.appendChild(turnRoot);
+        const root = turnRoot.querySelector('.agent-activity');
+        root.scrollIntoView({ behavior: 'smooth', block: 'center' });
         const elapsedEl = root.querySelector('.agent-elapsed');
         const currentEl = root.querySelector('.agent-current');
         const stageEls = [...root.querySelectorAll('.agent-stage')];
@@ -1237,6 +1316,7 @@
           if (!stopped) elapsedEl.textContent = `已处理 ${Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s`;
         }, 1000);
         return {
+          turnRoot,
           update(event) {
             const nextStage = activityStageIndex(event);
             activeStage = Math.max(activeStage, nextStage);
@@ -1290,6 +1370,37 @@
         }
         return finalPayload;
       }
+      async function fetchMolecularResult(requestBody, activity) {
+        try {
+          const response = await api('/api/molecular-evidence/query/stream', {
+            method: 'POST',
+            headers: { Accept: 'text/event-stream' },
+            body: JSON.stringify(requestBody),
+          });
+          if (!response.ok) throw new Error(`流式接口返回 ${response.status}`);
+          const payload = await readMolecularEventStream(response, (event) => {
+            if (event.type === 'status' || event.type === 'tool_result') activity.update(event);
+          });
+          if (!payload) throw new Error('流式接口没有返回最终结果');
+          return payload;
+        } catch (streamError) {
+          console.warn('Molecular stream unavailable, falling back to stable query.', streamError);
+          activity.update({ type: 'status', stage: 'planning', label: '流式连接不可用，正在切换稳定检索…' });
+          const response = await api('/api/molecular-evidence/query', {
+            method: 'POST',
+            body: JSON.stringify(requestBody),
+          });
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok) {
+            const detail = Array.isArray(payload.detail)
+              ? payload.detail.map((item) => item.msg || JSON.stringify(item)).join('；')
+              : (payload.detail || payload.message || '查询失败');
+            throw new Error(detail);
+          }
+          activity.update({ type: 'status', stage: 'compose', label: '证据检索完成，正在生成报告…' });
+          return payload;
+        }
+      }
       function setLoading(isLoading) {
         els.composerSendBtn.disabled = isLoading;
         els.composerSendBtn.textContent = isLoading ? '…' : '➤';
@@ -1304,8 +1415,14 @@
           return;
         }
         setLoading(true);
-        const activity = createAgentActivity(variantsText);
+        const questionText = (els.clinicalQuestion?.value || '').trim();
+        const activity = createAgentActivity(variantsText, questionText);
         try {
+          const conversationContext = state.conversationTurns.slice(-3).map((turn, index) => [
+            `前序第 ${index + 1} 轮变异：${turn.variantsText}`,
+            turn.question ? `前序问题：${turn.question}` : '',
+            turn.conclusion ? `前序结论摘要：${turn.conclusion}` : '',
+          ].filter(Boolean).join('\n')).join('\n\n');
           const requestBody = {
             variants_text: variantsText,
             disease: els.disease.value || 'DLBCL',
@@ -1313,32 +1430,26 @@
             genome_build: (els.genomeBuild.value || '').trim() || null,
             transcript: (els.transcript.value || '').trim() || null,
             variant_type: (els.variantType.value || '').trim() || null,
-            question: (els.clinicalQuestion?.value || '').trim() || null,
+            question: questionText || null,
+            conversation_context: conversationContext || null,
             provider_mode: els.providerMode.value || 'live',
           };
-          const resp = await api('/api/molecular-evidence/query/stream', {
-            method: 'POST',
-            headers: { Accept: 'text/event-stream' },
-            body: JSON.stringify(requestBody),
-          });
-          if (!resp.ok) {
-            const errorData = await resp.json().catch(() => ({}));
-            const detail = Array.isArray(errorData.detail)
-              ? errorData.detail.map((d) => d.msg || JSON.stringify(d)).join('；')
-              : (errorData.detail || errorData.message || '查询失败');
-            throw new Error(detail);
-          }
-          const data = await readMolecularEventStream(resp, (event) => {
-            if (event.type === 'status' || event.type === 'tool_result') activity.update(event);
-          });
+          const data = await fetchMolecularResult(requestBody, activity);
           if (!data) throw new Error('分析已结束，但没有收到最终结果');
           data.query = { ...(data.query || {}), variants_text: variantsText, question: requestBody.question };
           state.cardFilter = 'all';
           state.activeSection = 0;
           state.openBlocks = new Set();
-          await renderResultProgressively(data, activity);
+          try {
+            await renderResultProgressively(data, activity);
+          } catch (renderError) {
+            console.error('Progressive molecular rendering failed; using stable renderer.', renderError);
+            renderResult(data, activity.turnRoot);
+          }
+          state.conversationTurns.push({ variantsText, question: questionText, conclusion: String(data.summary?.conclusion || '') });
           els.composerText.value = '';
           els.composerText.style.height = '30px';
+          if (els.clinicalQuestion) els.clinicalQuestion.value = '';
           addHistoryEntry(data, variantsText);
           setError('');
           els.composerStatus.textContent = '分析完成，可继续输入新的分子信息。';

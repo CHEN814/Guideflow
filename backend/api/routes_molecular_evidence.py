@@ -27,6 +27,7 @@ class MolecularEvidenceQueryIn(BaseModel):
     transcript: Optional[str] = Field(default=None, max_length=80)
     variant_type: Optional[str] = Field(default=None, max_length=80)
     question: Optional[str] = Field(default=None, max_length=50000)
+    conversation_context: Optional[str] = Field(default=None, max_length=12000)
     provider_mode: ProviderMode = Field(default="live")
     agent_mode: Optional[AgentMode] = Field(default=None, description="deterministic | llm | auto; 默认 auto")
 
@@ -38,7 +39,7 @@ class MolecularEvidenceQueryIn(BaseModel):
         cleaned = str(value).strip().lower()
         return cleaned if cleaned in {"deterministic", "llm", "auto"} else None
 
-    @field_validator("variants_text", "disease", "sample_type", "genome_build", "transcript", "variant_type", "question", mode="before")
+    @field_validator("variants_text", "disease", "sample_type", "genome_build", "transcript", "variant_type", "question", "conversation_context", mode="before")
     @classmethod
     def _strip_strings(cls, value):
         if isinstance(value, str):
@@ -328,6 +329,7 @@ def query_molecular_evidence(body: MolecularEvidenceQueryIn) -> dict:
             transcript=body.transcript,
             variant_type=body.variant_type,
             question=body.question,
+            conversation_context=body.conversation_context,
         )
         return result.to_dict()
     except HTTPException:
@@ -360,6 +362,7 @@ def query_molecular_evidence_stream(body: MolecularEvidenceQueryIn):
                 transcript=body.transcript,
                 variant_type=body.variant_type,
                 question=body.question,
+                conversation_context=body.conversation_context,
             )
             while True:
                 try:

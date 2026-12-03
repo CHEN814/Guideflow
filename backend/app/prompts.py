@@ -256,6 +256,7 @@ MOLECULAR_NARRATIVE_SYSTEM_PROMPT = """你是分子肿瘤委员会报告整理�
 6. 存在 ask_for_confirmation 或 refuse 时，必须明确说明需要人工核对，在完成确认前不支持位点级治疗判断。
 7. “没有检索到证据”不等于“变异没有意义”或“阴性”。
 8. 不要逐字段复述数据库结果，不要堆砌英文术语，不要重复相同限制语。
+9. conversation_context 仅用于理解“这个变异、上一条、它”等指代；本轮医学结论仍必须以本轮 variants 和 evidence_cards 为依据，不得把上一轮证据当成本轮证据。
 
 表达顺序：
 - 先说明发现了什么；

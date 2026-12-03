@@ -3868,6 +3868,7 @@ class MolecularNarrativeComposer:
         summary: dict[str, Any],
         question: Optional[str],
         missing_information: list[str],
+        conversation_context: Optional[str] = None,
     ) -> dict[str, Any]:
         fallback = self._fallback(
             variants=variants,
@@ -3880,6 +3881,7 @@ class MolecularNarrativeComposer:
             return fallback
         payload = {
             "question": question or "请解释这些分子变异的临床意义。",
+            "conversation_context": conversation_context or "",
             "disease": variants[0].disease if variants else "unknown",
             "summary": {
                 "evidence_strength": summary.get("evidence_strength"),
@@ -4144,6 +4146,7 @@ class MolecularEvidenceService:
         doctor_summary: dict[str, Any],
         question: Optional[str],
         missing_information: list[str],
+        conversation_context: Optional[str] = None,
     ) -> dict[str, Any]:
         narrative = self.narrative_composer.compose(
             variants=variants,
@@ -4152,6 +4155,7 @@ class MolecularEvidenceService:
             summary=doctor_summary,
             question=question,
             missing_information=missing_information,
+            conversation_context=conversation_context,
         )
         enriched = dict(doctor_summary)
         enriched["narrative"] = narrative
@@ -4211,6 +4215,7 @@ class MolecularEvidenceService:
         transcript: Optional[str] = None,
         variant_type: Optional[str] = None,
         question: Optional[str] = None,
+        conversation_context: Optional[str] = None,
     ) -> MolecularEvidenceResult:
         return self.analyze(
             text=text,
@@ -4220,6 +4225,7 @@ class MolecularEvidenceService:
             transcript=transcript,
             variant_type=variant_type,
             question=question,
+            conversation_context=conversation_context,
         )
 
     def analyze(
@@ -4232,6 +4238,7 @@ class MolecularEvidenceService:
         transcript: Optional[str] = None,
         variant_type: Optional[str] = None,
         question: Optional[str] = None,
+        conversation_context: Optional[str] = None,
     ) -> MolecularEvidenceResult:
         from backend.app.db import get_session_factory
         from backend.app.models_db import MolecularEvidenceCacheEntry, MolecularEvidenceQueryLog
@@ -4245,6 +4252,7 @@ class MolecularEvidenceService:
             "transcript": transcript,
             "variant_type": variant_type,
             "question": question,
+            "conversation_context": conversation_context,
             "provider_mode": self.provider_mode,
         }
         required_providers = list(getattr(self.agent, "required_providers", MolecularEvidenceAgent.REQUIRED_PROVIDERS))
@@ -4266,7 +4274,7 @@ class MolecularEvidenceService:
         # Include agent mode in cache partitioning so llm/deterministic results do not collide;
         # also bump the version string so existing v9 entries do not shadow the new paths.
         cache_key = self._make_cache_key(
-            text=text, disease=disease, sample_type=sample_type, genome_build=genome_build,
+            text=f"{text}\nquestion:{question or ''}\ncontext:{conversation_context or ''}", disease=disease, sample_type=sample_type, genome_build=genome_build,
             transcript=transcript, variant_type=variant_type, provider_name=f"{self.provider_mode}:{self.agent_mode_effective}:providers-v13-natural-narrative",
         )
         cached = None if self.provider_mode == "live" else self._load_cache(cache_key)
@@ -4305,6 +4313,7 @@ class MolecularEvidenceService:
             doctor_summary = self._add_narrative(
                 variants=[], cards=[], gates=[], doctor_summary=doctor_summary,
                 question=question, missing_information=no_variant_missing,
+                conversation_context=conversation_context,
             )
             meta = {
                 "provider_mode": self.provider_mode,
@@ -4379,6 +4388,7 @@ class MolecularEvidenceService:
         doctor_summary = self._add_narrative(
             variants=variants, cards=cards, gates=gates, doctor_summary=doctor_summary,
             question=question, missing_information=combined_missing,
+            conversation_context=conversation_context,
         )
         meta = {
             "provider_mode": self.provider_mode,
@@ -4414,6 +4424,7 @@ class MolecularEvidenceService:
         transcript: Optional[str] = None,
         variant_type: Optional[str] = None,
         question: Optional[str] = None,
+        conversation_context: Optional[str] = None,
     ):
         """Streaming variant of analyze(): yields live agent events, returns final result.
 
@@ -4431,6 +4442,7 @@ class MolecularEvidenceService:
             "transcript": transcript,
             "variant_type": variant_type,
             "question": question,
+            "conversation_context": conversation_context,
             "provider_mode": self.provider_mode,
         }
         required_providers = list(getattr(self.agent, "required_providers", MolecularEvidenceAgent.REQUIRED_PROVIDERS))
@@ -4450,7 +4462,7 @@ class MolecularEvidenceService:
             "agent_mode_requested": self.agent_mode_requested,
         }
         cache_key = self._make_cache_key(
-            text=text, disease=disease, sample_type=sample_type, genome_build=genome_build,
+            text=f"{text}\nquestion:{question or ''}\ncontext:{conversation_context or ''}", disease=disease, sample_type=sample_type, genome_build=genome_build,
             transcript=transcript, variant_type=variant_type, provider_name=f"{self.provider_mode}:{self.agent_mode_effective}:providers-v13-natural-narrative",
         )
         cached = None if self.provider_mode == "live" else self._load_cache(cache_key)
